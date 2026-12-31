@@ -181,7 +181,6 @@ export function calculateMarketRating(
   ];
 
   const indicators: IndicatorScore[] = [];
-  let totalWeightedScore = 0;
   let totalWeight = 0;
   let dailyWeightedScore = 0;
   let dailyWeight = 0;
@@ -189,41 +188,37 @@ export function calculateMarketRating(
   let weeklyWeight = 0;
 
   for (const cfg of indicatorConfigs) {
-    const score = cfg.value !== null && cfg.value !== undefined
+    const score = cfg.value !== null && Number.isFinite(cfg.value) && !btcMetrics.stale?.[cfg.name]
       ? normalizeIndicator(cfg.name, cfg.value)
       : -1; // -1 表示无数据
 
     indicators.push({
       name: cfg.label,
       value: cfg.value,
-      score: score >= 0 ? score : 0,
+      score: score >= 0 ? score : null,
       weight: cfg.weight,
       group: cfg.group,
       category: cfg.category,
     });
 
-    // 有数据用实际分数，无数据用中性分50
-    const effectiveScore = score >= 0 ? score : 50;
-    totalWeightedScore += effectiveScore * cfg.weight;
+    if (score < 0) continue;
     totalWeight += cfg.weight;
     if (cfg.group === "daily") {
-      dailyWeightedScore += effectiveScore * cfg.weight;
+      dailyWeightedScore += score * cfg.weight;
       dailyWeight += cfg.weight;
     } else {
-      weeklyWeightedScore += effectiveScore * cfg.weight;
+      weeklyWeightedScore += score * cfg.weight;
       weeklyWeight += cfg.weight;
     }
   }
 
-  // 每个指标得分 0-100, 乘以权重后除以 100 得到该指标的实际贡献分
-  // 例: ETF(score=60, weight=12) → 贡献 60*12/100 = 7.2 分
-  // 每日总分上限 = 32, 每周总分上限 = 68, 合计 100
-  const dailyScore = dailyWeight > 0
-    ? Math.round((dailyWeightedScore / 100) * 10) / 10
-    : 16;
-  const weeklyScore = weeklyWeight > 0
-    ? Math.round((weeklyWeightedScore / 100) * 10) / 10
-    : 34;
+  // 缺失或兜底数据不计分；保留原分组占比，任一组不足一半时暂停。
+  if (totalWeight < 80 || dailyWeight < 16 || weeklyWeight < 34) {
+    return { totalScore: null, dailyScore: null, weeklyScore: null, coverage: totalWeight,
+      level: "数据不足", suggestion: "有效指标不足，暂停评分", indicators };
+  }
+  const dailyScore = Number((dailyWeightedScore / dailyWeight * 0.32).toFixed(1));
+  const weeklyScore = Number((weeklyWeightedScore / weeklyWeight * 0.68).toFixed(1));
   const totalScore = Math.round((dailyScore + weeklyScore) * 10) / 10;
 
   // 根据得分确定评级标签和建议
@@ -254,6 +249,7 @@ export function calculateMarketRating(
   }
 
   return {
+    coverage: totalWeight,
     totalScore,
     dailyScore,
     weeklyScore,

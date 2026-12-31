@@ -3,12 +3,18 @@ import { test } from "node:test";
 import { fetchBTCMetrics } from "./fetch-btc-metrics";
 
 const day = 86_400_000;
-const candles = Array.from({ length: 400 }, (_, i) => [
-  String(Date.UTC(2025, 0, 1) + i * day), "0", "0", "0", String(i + 1), "0", "0", "42", "1",
+const start = Math.floor(Date.now() / day) * day - 399 * day;
+const original = Array.from({ length: 400 }, (_, i) => [
+  String(start + i * day), "0", "0", "0", String(i + 1), "0", "0", "42", "1",
 ]).reverse();
 
 for (const scenario of ["complete", "missing day", "history unavailable"] as const) {
   test("BTC daily averages: " + scenario, async t => {
+    // Each scenario starts on a different UTC day, outside the previous cache.
+    const shift = ["complete", "missing day", "history unavailable"].indexOf(scenario) * day;
+    const now = Date.now() + shift;
+    t.mock.method(Date, "now", () => now);
+    const candles = original.map(([ts, ...rest]) => [String(Number(ts) + shift), ...rest]);
     const historyRequests: string[] = [];
     t.mock.method(globalThis, "fetch", async (input: string) => {
       const url = new URL(input);

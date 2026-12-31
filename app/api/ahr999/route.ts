@@ -1,6 +1,6 @@
 // ========== AHR999 轻量级公开 API ==========
 // GET /api/ahr999
-// 优先读取缓存和每日快照；数据库暂无数据时只请求 CoinGlass AHR999
+// 优先读取缓存和每日快照；数据库暂无数据时只请求 OKX AHR999
 
 import { NextResponse } from "next/server";
 import { Redis } from "@upstash/redis";
@@ -20,7 +20,7 @@ type Ahr999Response = {
 const MEMORY_CACHE_TTL = 15 * 60 * 1000;
 const SHARED_CACHE_TTL = 60 * 60;
 const CACHE_HEADERS = {
-  // Keep the edge cache short enough to pick up intraday CoinGlass updates.
+  // Keep the edge cache short enough to pick up intraday OKX updates.
   "Cache-Control": "public, max-age=300",
   "Vercel-CDN-Cache-Control":
     "public, max-age=900, stale-while-revalidate=3600",
@@ -65,7 +65,7 @@ function formatTimestamp(value: unknown): string {
 export async function GET() {
   const now = Date.now();
   const today = getTodayUtc();
-  const redisKey = `ahr999:latest:v2:${today}`;
+  const redisKey = `ahr999:latest:v3:${today}`;
 
   if (
     isCurrent(cachedResult, today) &&
@@ -122,24 +122,24 @@ export async function GET() {
         }
       }
     } catch (err) {
-      console.warn("[AHR999] 数据库查询失败，降级到 CoinGlass:", err);
+      console.warn("[AHR999] 数据库查询失败，降级到 OKX:", err);
     }
 
     // The daily database row is always a fallback. After the hourly shared cache
-    // expires, ask CoinGlass again so same-day updates are not masked by the DB.
+    // expires, ask OKX again so same-day updates are not masked by the DB.
     if (!result) {
       const latest = await fetchLatestAhr999();
       if (latest) {
-        const coinGlassResult: Ahr999Response = {
+        const computed: Ahr999Response = {
           ...latest,
           date: normalizeDate(latest.date),
-          updatedAt: new Date().toISOString(),
+          updatedAt: latest.updatedAt ?? new Date().toISOString(),
         };
 
-        if (coinGlassResult.date === today) {
-          result = coinGlassResult;
-        } else if (!fallback || coinGlassResult.date >= fallback.date) {
-          fallback = coinGlassResult;
+        if (!computed.stale && computed.date === today) {
+          result = computed;
+        } else if (!fallback || computed.date >= fallback.date) {
+          fallback = computed;
         }
       }
     }
@@ -153,7 +153,7 @@ export async function GET() {
     }
 
     if (!result) {
-      throw new Error("数据库和 CoinGlass 均无可用 AHR999 数据");
+      throw new Error("数据库和 OKX 均无可用 AHR999 数据");
     }
 
     cachedResult = { ...result, stale: false };

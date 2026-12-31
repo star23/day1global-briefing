@@ -14,6 +14,7 @@ import { fetchGeopoliticalNews } from "../lib/fetch-geopolitical-news";
 import { generateMarketAnalysis } from "../lib/generate-analysis";
 import { pushTelegramBriefing, pushTelegramAudio } from "../lib/telegram";
 import { generateTTSAudio } from "../lib/tts";
+import { freshMetrics } from "../lib/fresh-metrics";
 import { ensureTable, migrateAddColumns, upsertDailyMetrics } from "../lib/db";
 import { Redis } from "@upstash/redis";
 import { getTodayBeijing } from "../lib/date-utils";
@@ -110,6 +111,7 @@ async function main() {
   console.log(`  ✓ 数据时间: ${data.timestamp}`);
   console.log(`  BTC: $${data.crypto?.BTC?.price?.toFixed(0) || "N/A"}`);
 
+  data.btcMetrics = freshMetrics(data.btcMetrics);
   // ---- 第二步：BTC 指标存入 Postgres ----
   console.log("[2/7] 存储 BTC 指标到 Postgres...");
   try {

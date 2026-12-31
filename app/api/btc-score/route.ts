@@ -34,7 +34,7 @@ export async function GET() {
       fetchAllCrypto().catch(() => ({})),
       fetchFearGreedIndex().catch(() => ({
         cryptoFearGreed: 50,
-        cryptoFearGreedLabel: "Neutral",
+        cryptoFearGreedLabel: "暂无数据",
         cryptoFearGreedPrev: null,
         cryptoFearGreedChange: null,
         cnnFearGreed: null,
@@ -68,7 +68,7 @@ export async function GET() {
     // 计算评分
     const rating = calculateMarketRating(
       btcMetrics as BTCMetrics,
-      sentiment.cryptoFearGreed ?? null
+      sentiment.cryptoFearGreedLabel === "暂无数据" ? null : sentiment.cryptoFearGreed ?? null
     );
 
     // 组装精简响应
@@ -78,6 +78,7 @@ export async function GET() {
       timestamp: new Date().toISOString(),
       btcPrice,
       // 市场热度分数（0=极度恐慌/抄底, 100=极度贪婪/逃顶）
+      coverage: rating.coverage,
       score: rating.totalScore,
       dailyScore: rating.dailyScore,
       weeklyScore: rating.weeklyScore,
@@ -102,7 +103,7 @@ export async function GET() {
     // 如果有过期缓存，降级返回
     if (cachedResult) {
       return NextResponse.json(
-        { ...cachedResult, _stale: true },
+        { ...cachedResult, _stale: true, score: null, dailyScore: null, weeklyScore: null, coverage: 0, level: "数据不足", suggestion: "暂停评分" },
         { headers: { "Cache-Control": "s-maxage=60, stale-while-revalidate=300" } }
       );
     }

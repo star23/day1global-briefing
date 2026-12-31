@@ -1,21 +1,14 @@
-// ========== 获取 BTC 链上/技术指标 ==========
-// 从 OKX 获取 K 线数据计算周线 RSI 和成交量变化
-// 从 CoinGlass 获取 AHR999 / STH-SOPR / LTH-SOPR / LTH Supply / 200WMA
-
-import { accountRatioWeek, type AccountRatioDay } from "./binance-account-ratio";
+import { accounts, bitview, cachedSource, DAY, funding } from "./btc-sources";
 import type { BTCMetrics } from "./types";
 export type { BTCMetrics } from "./types";
 
-// BTC 大致流通量（约 19.85M，每天增加约 450 BTC，误差 <0.1%）
-const BTC_APPROX_CIRCULATING = 19_850_000;
-
-/** CoinGlass API V4 基础 URL */
-const COINGLASS_BASE = "https://open-api-v4.coinglass.com";
-
+import { etfFlow } from "./etf-flow";
 export interface LatestAhr999 {
   date: string;
   ahr999: number;
-  btcPrice: number | null;
+  btcPrice: number;
+  stale?: boolean;
+  updatedAt?: string;
 }
 
 /** 计算 RSI (Relative Strength Index) */
@@ -147,303 +140,48 @@ function dailyAverages(candles: string[][]) {
   };
 }
 
-/**
- * 从 CoinGlass 获取单个端点的最新数据记录
- * CoinGlass V4 响应格式: { code: "0", data: [ { timestamp, price, ...fields } ] }
- */
-async function fetchCoinGlassLatest(
-  apiKey: string,
-  endpoint: string,
-  label: string
-): Promise<Record<string, number> | null> {
-  try {
-    const res = await fetch(`${COINGLASS_BASE}/api/index/${endpoint}`, {
-      cache: 'no-store',
-      headers: { "CG-API-KEY": apiKey, accept: "application/json" },
-    });
-    if (!res.ok) {
-      console.error(`[CoinGlass] ${label} 请求失败: ${res.status}`);
-      return null;
-    }
-    const json = await res.json();
-    if (json.code !== "0" || !json.data) {
-      console.error(`[CoinGlass] ${label} 数据异常:`, json.msg || "无数据");
-      return null;
-    }
-    // data 可能是数组（时间序列）或对象
-    if (Array.isArray(json.data)) {
-      if (json.data.length === 0) {
-        console.error(`[CoinGlass] ${label} 数据为空数组`);
-        return null;
-      }
-      return json.data[json.data.length - 1];
-    }
-    if (typeof json.data === "object") {
-      return json.data;
-    }
-    return null;
-  } catch (err) {
-    console.error(`[CoinGlass] 获取 ${label} 出错:`, err);
-    return null;
-  }
+
+export function computeAhr999(candles: string[][]): LatestAhr999 | null {
+  const days = candles.slice(-200);
+  if (days.length !== 200 || days.some((c, i) =>
+    !Number.isFinite(Number(c[4])) || Number(c[4]) <= 0 ||
+    Number(c[0]) !== Number(days[0][0]) + i * DAY)) return null;
+  const time = Number(days[199][0]);
+  const age = (time - Date.UTC(2009, 0, 3)) / DAY;
+  if (!(age > 0)) return null;
+  const cost = Math.exp(days.reduce((sum, c) => sum + Math.log(Number(c[4])), 0) / 200);
+  const model = 10 ** (5.84 * Math.log10(age) - 17.01);
+  const btcPrice = Number(days[199][4]);
+  return { date: new Date(time).toISOString().slice(0, 10), btcPrice,
+    ahr999: Number((btcPrice ** 2 / cost / model).toFixed(4)) };
 }
 
-async function fetchAhr999WithKey(
-  apiKey: string
-): Promise<LatestAhr999 | null> {
-  const data = await fetchCoinGlassLatest(apiKey, "ahr999", "AHR999");
-  if (!data) return null;
-
-  const ahr999 = Number(data.ahr999_value);
-  if (!Number.isFinite(ahr999) || ahr999 <= 0) return null;
-
-  const btcPrice = Number(data.current_value);
-  const rawDate = String(data.date_string || "");
-
-  return {
-    date: rawDate.replace(/\//g, "-"),
-    ahr999: Math.round(ahr999 * 10_000) / 10_000,
-    btcPrice:
-      Number.isFinite(btcPrice) && btcPrice > 0 ? btcPrice : null,
-  };
+function daily() {
+  return cachedSource("daily", 3600000, async () => {
+    const candles = await fetchBTCCandles("1Dutc");
+    const latest = computeAhr999(candles);
+    if (!latest || latest.date !== new Date(Date.now()).toISOString().slice(0, 10)) throw new Error("Invalid OKX daily history");
+    return { candles, latest };
+  });
 }
 
-/** 仅获取最新 AHR999，供轻量级接口在数据库暂无数据时降级使用 */
 export async function fetchLatestAhr999(): Promise<LatestAhr999 | null> {
-  const apiKey = process.env.COINGLASS_API_KEY;
-  if (!apiKey) {
-    console.warn("[CoinGlass] 未设置 COINGLASS_API_KEY，无法获取 AHR999");
-    return null;
-  }
-  return fetchAhr999WithKey(apiKey);
+  const entry = await daily();
+  return entry && { ...entry.data.latest, stale: entry.stale, updatedAt: new Date(entry.time).toISOString() };
 }
 
-
-/**
- * 从 CoinGlass 获取 BTC ETF 每日净流入
- * 端点: /api/etf/bitcoin/flow-history
- * 取最近 6 天数据：如果最新一天为 0 则从倒数第二天开始
- * 连续 3 天净流入 = 强买入信号，连续 5 天净流出 = 强卖出信号
- */
-async function fetchETFFlow(apiKey: string): Promise<{ etfFlowUsd: number | null; etfFlowDays: number[] }> {
-  try {
-    const res = await fetch(`${COINGLASS_BASE}/api/etf/bitcoin/flow-history`, {
-      cache: "no-store",
-      headers: { "CG-API-KEY": apiKey, accept: "application/json" },
-    });
-    if (!res.ok) {
-      console.error(`[CoinGlass] ETF Flow 请求失败: ${res.status}`);
-      return { etfFlowUsd: null, etfFlowDays: [] };
-    }
-    const json = await res.json();
-    if (json.code !== "0" || !Array.isArray(json.data) || json.data.length < 2) {
-      console.error(`[CoinGlass] ETF Flow 数据异常:`, json.msg || "无数据");
-      return { etfFlowUsd: null, etfFlowDays: [] };
-    }
-    const len = json.data.length;
-
-    // 确定起始位置：如果最新一天为 0（周末/无数据），从倒数第二天开始
-    const lastFlow = Number(json.data[len - 1]?.flow_usd);
-    const startIdx = (lastFlow === 0 || isNaN(lastFlow)) ? len - 2 : len - 1;
-
-    // 从起始位置往前取 6 天
-    const etfFlowDays: number[] = [];
-    for (let i = startIdx; i > startIdx - 6 && i >= 0; i--) {
-      const v = Number(json.data[i]?.flow_usd);
-      if (!isNaN(v)) etfFlowDays.push(v);
-    }
-
-    const etfFlowUsd = etfFlowDays.length > 0 ? etfFlowDays[0] : null;
-    if (etfFlowUsd === null) return { etfFlowUsd: null, etfFlowDays: [] };
-
-    console.log(`[CoinGlass] ETF Flow = $${(etfFlowUsd / 1e6).toFixed(1)}M (${etfFlowDays.length}日: ${etfFlowDays.map(v => `$${(v / 1e6).toFixed(1)}M`).join(", ")})`);
-    return { etfFlowUsd, etfFlowDays };
-  } catch (err) {
-    console.error(`[CoinGlass] 获取 ETF Flow 出错:`, err);
-    return { etfFlowUsd: null, etfFlowDays: [] };
-  }
+function weekly() {
+  return cachedSource("weekly", 3600000, async () => {
+    const candles = await fetchBTCCandles("1Wutc");
+    const age = Date.now() - Number(candles.at(-1)?.[0]);
+    if (candles.length < 200 || !(age >= 0 && age < 7 * DAY) ||
+        candles.some((c, i) => !Number.isFinite(Number(c[4])) || Number(c[4]) <= 0 ||
+          (i && Number(c[0]) - Number(candles[i-1][0]) !== 7 * DAY)))
+      throw new Error("Invalid OKX weekly history");
+    return candles.map(c => Number(c[4]));
+  });
 }
 
-/**
- * 从 CoinGlass 获取 BTC Funding Rate (Binance 8h)
- * 端点: /api/futures/funding-rate/history?exchange=Binance&symbol=BTCUSDT&interval=8h
- * 取数组最后一条的 close
- */
-async function fetchFundingRate(apiKey: string): Promise<number | null> {
-  try {
-    const res = await fetch(
-      `${COINGLASS_BASE}/api/futures/funding-rate/history?exchange=Binance&symbol=BTCUSDT&interval=8h`,
-      {
-        cache: "no-store",
-        headers: { "CG-API-KEY": apiKey, accept: "application/json" },
-      }
-    );
-    if (!res.ok) {
-      console.error(`[CoinGlass] Funding Rate 请求失败: ${res.status}`);
-      return null;
-    }
-    const json = await res.json();
-    if (json.code !== "0" || !Array.isArray(json.data) || json.data.length === 0) {
-      console.error(`[CoinGlass] Funding Rate 数据异常:`, json.msg || "无数据");
-      return null;
-    }
-    const latest = json.data[json.data.length - 1];
-    const close = Number(latest.close);
-    if (isNaN(close)) return null;
-    console.log(`[CoinGlass] Funding Rate = ${close}%`);
-    return close;
-  } catch (err) {
-    console.error(`[CoinGlass] 获取 Funding Rate 出错:`, err);
-    return null;
-  }
-}
-
-async function fetchLongShortHistory(apiKey: string): Promise<AccountRatioDay[]> {
-  try {
-    const res = await fetch(
-      `${COINGLASS_BASE}/api/futures/global-long-short-account-ratio/history?exchange=Binance&symbol=BTCUSDT&interval=1d&limit=8`,
-      {
-        cache: "no-store",
-        headers: { "CG-API-KEY": apiKey, accept: "application/json" },
-      }
-    );
-    if (!res.ok) {
-      console.error(`[CoinGlass] Long/Short Ratio 请求失败: ${res.status}`);
-      return [];
-    }
-    const json = await res.json();
-    if (json.code !== "0" || !Array.isArray(json.data) || json.data.length === 0) {
-      console.error(`[CoinGlass] Long/Short Ratio 数据异常:`, json.msg || "无数据");
-      return [];
-    }
-    return accountRatioWeek(json.data);
-  } catch (err) {
-    console.error(`[CoinGlass] 获取 Long/Short Ratio 出错:`, err);
-    return [];
-  }
-}
-
-async function fetchOnChainMetrics(apiKey: string): Promise<{
-  ahr999: number | null;
-  sthSopr: number | null;
-  lthSopr: number | null;
-  lthSupplyPercent: number | null;
-  wma200Price: number | null;
-  wma200Multiplier: number | null;
-  nupl: number | null;
-  lthMvrv: number | null;
-  etfFlowUsd: number | null;
-  etfFlowDays: number[];
-  fundingRate: number | null;
-  longShortRatio: number | null;
-  longShortHistory: AccountRatioDay[];
-}> {
-  const [ahr999Data, sthSoprData, lthSoprData, lthSupplyData, wma200Data, nuplData, lthRealizedData, etfFlowData, fundingRate, longShortHistory] =
-    await Promise.all([
-      fetchAhr999WithKey(apiKey),
-      fetchCoinGlassLatest(apiKey, "bitcoin-sth-sopr", "STH-SOPR"),
-      fetchCoinGlassLatest(apiKey, "bitcoin-lth-sopr", "LTH-SOPR"),
-      fetchCoinGlassLatest(apiKey, "bitcoin-long-term-holder-supply", "LTH Supply"),
-      fetchCoinGlassLatest(apiKey, "200-week-moving-average-heatmap", "200WMA"),
-      fetchCoinGlassLatest(apiKey, "bitcoin-net-unrealized-profit-loss", "NUPL"),
-      fetchCoinGlassLatest(apiKey, "bitcoin-lth-realized-price", "LTH Realized Price"),
-      fetchETFFlow(apiKey),
-      fetchFundingRate(apiKey),
-      fetchLongShortHistory(apiKey),
-    ]);
-
-  const { etfFlowUsd, etfFlowDays } = etfFlowData;
-
-  // --- AHR999 ---
-  // /api/index/ahr999 返回时间序列，fetchCoinGlassLatest 已取数组最后一条
-  let ahr999: number | null = null;
-  if (ahr999Data) {
-    ahr999 = ahr999Data.ahr999;
-    console.log(`[CoinGlass] AHR999 = ${ahr999}`);
-  }
-
-  // --- STH-SOPR ---
-  // 字段: sth_sopr
-  let sthSopr: number | null = null;
-  if (sthSoprData) {
-    const v = Number(sthSoprData.sth_sopr);
-    if (!isNaN(v) && v > 0) {
-      sthSopr = Math.round(v * 1000) / 1000;
-      console.log(`[CoinGlass] STH-SOPR = ${sthSopr}`);
-    }
-  }
-
-  // --- LTH-SOPR ---
-  // 字段: lth_sopr
-  let lthSopr: number | null = null;
-  if (lthSoprData) {
-    const v = Number(lthSoprData.lth_sopr);
-    if (!isNaN(v) && v > 0) {
-      lthSopr = Math.round(v * 1000) / 1000;
-      console.log(`[CoinGlass] LTH-SOPR = ${lthSopr}`);
-    }
-  }
-
-  // --- LTH Supply Percent ---
-  // 字段: long_term_holder_supply
-  let lthSupplyPercent: number | null = null;
-  if (lthSupplyData) {
-    const supply = Number(lthSupplyData.long_term_holder_supply);
-    if (!isNaN(supply) && supply > 0) {
-      lthSupplyPercent =
-        Math.round((supply / BTC_APPROX_CIRCULATING) * 1000) / 10;
-      console.log(
-        `[CoinGlass] LTH Supply = ${supply.toLocaleString()} BTC (${lthSupplyPercent}%)`
-      );
-    }
-  }
-
-  // --- 200 WMA ---
-  // 字段: moving_average_1440 (200周均线), price (当前价格)
-  let wma200Price: number | null = null;
-  let wma200Multiplier: number | null = null;
-  if (wma200Data) {
-    const wma = Number(wma200Data.moving_average_1440);
-    const price = Number(wma200Data.price);
-    if (!isNaN(wma) && wma > 0) {
-      wma200Price = Math.round(wma);
-      if (!isNaN(price) && price > 0) {
-        wma200Multiplier = Math.round((price / wma) * 100) / 100;
-      }
-      console.log(
-        `[CoinGlass] 200WMA = $${wma200Price.toLocaleString()}, Price = $${price.toLocaleString()}, Multiplier = ${wma200Multiplier}`
-      );
-    }
-  }
-
-  // --- NUPL ---
-  // 字段: nupl 或 net_unrealized_profit_loss
-  let nupl: number | null = null;
-  if (nuplData) {
-    const v = Number(nuplData.net_unpnl ?? nuplData.nupl ?? nuplData.net_unrealized_profit_loss ?? nuplData.value);
-    if (!isNaN(v)) {
-      nupl = Math.round(v * 1000) / 1000;
-      console.log(`[CoinGlass] NUPL = ${nupl}`);
-    }
-  }
-
-  // --- LTH-MVRV ---
-  // 通过 bitcoin-lth-realized-price 端点: LTH-MVRV = price / lth_realized_price
-  let lthMvrv: number | null = null;
-  if (lthRealizedData) {
-    const price = Number(lthRealizedData.price);
-    const realizedPrice = Number(lthRealizedData.lth_realized_price);
-    if (!isNaN(price) && price > 0 && !isNaN(realizedPrice) && realizedPrice > 0) {
-      lthMvrv = Math.round((price / realizedPrice) * 100) / 100;
-      console.log(`[CoinGlass] LTH-MVRV = ${lthMvrv} (Price $${Math.round(price).toLocaleString()} / Realized $${Math.round(realizedPrice).toLocaleString()})`);
-    }
-  }
-
-  const longShortRatio = longShortHistory.at(-1)?.ratio ?? null;
-  return { ahr999, sthSopr, lthSopr, lthSupplyPercent, wma200Price, wma200Multiplier, nupl, lthMvrv, etfFlowUsd, etfFlowDays, fundingRate, longShortRatio, longShortHistory };
-}
-
-/** 获取 BTC 技术指标 */
 export async function fetchBTCMetrics(): Promise<BTCMetrics> {
   const defaultMetrics: BTCMetrics = {
     ahr999: null,
@@ -470,47 +208,23 @@ export async function fetchBTCMetrics(): Promise<BTCMetrics> {
   };
 
   try {
-    const coinglassKey = process.env.COINGLASS_API_KEY;
-
-    const [weeklyCandles, dailyCandles, onChain] = await Promise.all([
-      fetchBTCCandles("1Wutc").catch((err) => {
-        console.error("获取 BTC 周线历史出错:", err);
-        return [];
-      }),
-      fetchBTCCandles("1Dutc").catch((err) => {
-        console.error("获取 BTC 日线历史出错:", err);
-        return [];
-      }),
-      coinglassKey
-        ? fetchOnChainMetrics(coinglassKey)
-        : Promise.resolve({
-            ahr999: null,
-            sthSopr: null,
-            lthSopr: null,
-            lthSupplyPercent: null,
-            wma200Price: null,
-            wma200Multiplier: null,
-            ma120Price: null,
-            ma200Price: null,
-            ema300WeekPrice: null,
-            nupl: null,
-            lthMvrv: null,
-            ma365Price: null,
-            ma365Ratio: null,
-            etfFlowUsd: null,
-            etfFlowDays: [] as number[],
-            fundingRate: null,
-            longShortRatio: null,
-            longShortHistory: [],
-          }),
+    const [week, day, chain, rate, ratio, etf] = await Promise.all([
+      weekly(), daily(), bitview(), funding(), accounts(),
+      etfFlow(),
     ]);
-
-    if (!coinglassKey) {
-      console.log("[CoinGlass] 未设置 COINGLASS_API_KEY，跳过链上指标获取");
-    }
-
-    // --- 周线 RSI ---
-    const weeklyCloses = weeklyCandles.map(c => Number(c[4])).filter(close => Number.isFinite(close) && close > 0);
+    const stale: Record<string, string> = {};
+    const mark = (entry: { stale: boolean; time: number } | null, fields: string[]) => {
+      if (entry?.stale) for (const key of fields) stale[key] = new Date(entry.time).toISOString();
+    };
+    mark(day, ["ahr999", "ma365Ratio", "volumeChangePercent", "ma120Price", "ma200Price", "ma365Price", "volume24h"]);
+    mark(week, ["weeklyRsi", "wma200Multiplier", "wma200Price", "ema300WeekPrice"]);
+    mark(chain, ["lthSopr", "sthSopr", "nupl", "lthMvrv", "lthSupplyPercent"]);
+    mark(etf, ["etfFlowUsd"]);
+    mark(rate, ["fundingRate"]);
+    mark(ratio, ["longShortRatio"]);
+    const dailyCandles = day?.data.candles ?? [];
+    const weeklyCloses = week?.data ?? [];
+    const wma = calculateSMA(weeklyCloses, 200);
     const weeklyRsi = calculateRSI(weeklyCloses, 14);
     const ema300Week = calculateEMA(weeklyCloses, 300);
     const ema300WeekPrice = ema300Week === null ? null : Math.round(ema300Week);
@@ -535,7 +249,14 @@ export async function fetchBTCMetrics(): Promise<BTCMetrics> {
     }
 
     return {
-      ...onChain,
+      ...defaultMetrics, ...chain?.data.metrics, ...rate?.data, ...ratio?.data,
+      stale,
+      etfFlowDate: etf?.data.at(-1)?.date,
+      etfFlowUsd: etf?.data.at(-1)?.flowUsd ?? null,
+      etfFlowDays: etf?.data.slice(-6).reverse().map(row => row.flowUsd) ?? [],
+      ahr999: day?.data.latest.ahr999 ?? null,
+      wma200Price: wma ? Math.round(wma) : null,
+      wma200Multiplier: wma ? Number((weeklyCloses[weeklyCloses.length - 1] / wma).toFixed(2)) : null,
       weeklyRsi,
       volume24h,
       volumeChangePercent,

@@ -716,7 +716,7 @@ export default function MorningBriefing() {
 
       {/* Footer */}
       <footer style={{ textAlign: "center", padding: "24px 16px", color: "#64748b", fontSize: 12 }}>
-        <a href="https://day1global.xyz/" target="_blank" rel="noopener noreferrer" style={{ color: "inherit", textDecoration: "none" }}>Day1 Global</a> Briefing — 数据来源: Finnhub, Yahoo Finance, OKX, CoinGlass, Claude AI
+        <a href="https://day1global.xyz/" target="_blank" rel="noopener noreferrer" style={{ color: "inherit", textDecoration: "none" }}>Day1 Global</a> Briefing — 数据来源: Finnhub, Yahoo Finance, OKX, Binance, Bitview (bitview.space), SoSoValue, Claude AI
       </footer>
     </div>
   );
@@ -1246,11 +1246,16 @@ function FlowHistoryRangeSelector({
 
 function LTHNetPositionChart() {
   const [range, setRange] = useState<FlowHistoryRange>("180d");
-  const { data } = useSWR<LTHNetPositionPoint[] | { error?: string }>(
+  const { data: snapshot } = useSWR(
     `/api/lth-net-position?range=${range}`,
-    fetcher,
+    async (url: string) => {
+      const res = await fetch(url);
+      const rows: LTHNetPositionPoint[] | { error?: string } = await res.json();
+      return { rows, stale: res.headers.get("X-Data-Stale") === "true", time: res.headers.get("X-Updated-At") };
+    },
     { refreshInterval: 30 * 60 * 1000, revalidateOnFocus: false }
   );
+  const data = snapshot?.rows;
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -1346,6 +1351,10 @@ function LTHNetPositionChart() {
 
   return (
     <Card title={<span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>长期持有者净持仓变化<InfoTooltip text="柱状图 = 每日净持仓变化（今日 Supply - 昨日 Supply）\n蓝色折线 = 7日净持仓变化（今日 Supply - 7天前 Supply）\n灰色折线 = BTC 价格\n金色折线 = LTH Supply\n\n正值(绿色) = 长期持有者在增持\n负值(红色) = 长期持有者在减持" /></span>} icon="📊" accent={COLORS.accent}>
+      <div style={{ fontSize: 11, color: COLORS.muted }}>
+        来源：<a href="https://bitview.space/">Bitview (bitview.space)</a> · BTC 为链上估算价格 · UTC 已完成日
+        {snapshot?.stale && snapshot.time && " · 缓存更新于 " + new Date(snapshot.time).toLocaleString("zh-CN")}
+      </div>
       {/* Tooltip */}
       <div style={{ minHeight: 36, marginBottom: 4 }}>
         {hovered ? (
@@ -1519,11 +1528,16 @@ interface ETFFlowPoint {
 
 function ETFFlowChart() {
   const [range, setRange] = useState<FlowHistoryRange>("180d");
-  const { data } = useSWR<ETFFlowPoint[] | { error?: string }>(
+  const { data: snapshot } = useSWR(
     `/api/etf-flow-history?range=${range}`,
-    fetcher,
+    async (url: string) => {
+      const res = await fetch(url);
+      const rows: ETFFlowPoint[] | { error?: string } = await res.json();
+      return { rows, stale: res.headers.get("X-Data-Stale") === "true", time: res.headers.get("X-Updated-At") };
+    },
     { refreshInterval: 30 * 60 * 1000, revalidateOnFocus: false }
   );
+  const data = snapshot?.rows;
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -1543,22 +1557,7 @@ function ETFFlowChart() {
     );
   }
 
-  const chartData = data
-    .map((d) => ({
-      ...d,
-      price: typeof d.price === "number" && d.price > 0 ? d.price : null,
-      flowUsd: d.flowUsd || 0,
-      flow7dSum: d.flow7dSum ?? null,
-    }))
-    .filter((d) => d.flow7dSum != null && !isNaN(d.flow7dSum));
-  if (chartData.length === 0) {
-    return (
-      <Card title="BTC ETF 净流入" icon="🏦" accent={COLORS.green}>
-        <div style={{ textAlign: "center", padding: 20, color: COLORS.muted, fontSize: 12 }}>数据不足</div>
-      </Card>
-    );
-  }
-
+  const chartData = data;
   const W = 820, H = 280;
   const padL = 55, padR = 50, padT = 20, padB = 30;
   const chartW = W - padL - padR;
@@ -1569,7 +1568,7 @@ function ETFFlowChart() {
     .filter((price): price is number => typeof price === "number" && Number.isFinite(price) && price > 0);
   const prices = validPrices;
   const flows = chartData.map((d) => d.flowUsd);
-  const flow7ds = chartData.map((d) => d.flow7dSum!);
+  const flow7ds = chartData.flatMap(d => d.flow7dSum == null ? [] : [d.flow7dSum]);
   const pMin = prices.length > 0 ? Math.min(...prices) : 0, pMax = prices.length > 0 ? Math.max(...prices) : 0;
   const allFlows = [...flows, ...flow7ds];
   const fMax = Math.max(...allFlows.map(Math.abs), 1);
@@ -1590,6 +1589,7 @@ function ETFFlowChart() {
   const priceLine = pricePoints.join(" ");
 
   const flow7dLine = chartData.map((d, i) => {
+    if (d.flow7dSum == null) return "";
     const x = padL + i * gap + gap / 2;
     return `${x},${flowY(d.flow7dSum!)}`;
   }).join(" ");
@@ -1616,7 +1616,11 @@ function ETFFlowChart() {
   };
 
   return (
-    <Card title={<span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>BTC ETF 净流入<InfoTooltip text="柱状图 = 每日 ETF 净流入（美元）\n蓝色折线 = 7 日累计净流入\n灰色折线 = BTC 价格\n\n连续净流入 = 机构看多信号\n连续净流出 = 机构卖出信号" /></span>} icon="🏦" accent={COLORS.green}>
+    <Card title={<span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>BTC ETF 净流入<InfoTooltip text="柱状图 = 每日 ETF 净流入（美元）\n蓝色折线 = 7 个交易日累计净流入\n灰色折线 = BTC 价格\n\n连续净流入 = 机构看多信号\n连续净流出 = 机构卖出信号" /></span>} icon="🏦" accent={COLORS.green}>
+      <div style={{ fontSize: 11, color: COLORS.muted }}>
+        ETF：<a href="https://sosovalue.com/developer">SoSoValue</a> · BTC：Bitview (bitview.space) · {data[0].date} 至 {data[data.length - 1].date}
+        {snapshot?.stale && snapshot.time && " · 缓存更新于 " + new Date(snapshot.time).toLocaleString("zh-CN")}
+      </div>
       <div style={{ minHeight: 36, marginBottom: 4 }}>
         {hovered ? (
           <div style={{ fontSize: 11, color: COLORS.muted, lineHeight: 1.8 }}>
@@ -1626,7 +1630,7 @@ function ETFFlowChart() {
             </div>
             <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
               <span>当日净流入: <span style={{ color: (hovered.flowUsd ?? 0) >= 0 ? COLORS.green : COLORS.red, fontWeight: 700 }}>${fmtFlow(hovered.flowUsd ?? 0)}</span></span>
-              <span>7日累计: <span style={{ color: (hovered.flow7dSum ?? 0) >= 0 ? COLORS.green : COLORS.red, fontWeight: 700 }}>${fmtFlow(hovered.flow7dSum ?? 0)}</span></span>
+              <span>7日累计: <span style={{ color: (hovered.flow7dSum ?? 0) >= 0 ? COLORS.green : COLORS.red, fontWeight: 700 }}>{hovered.flow7dSum == null ? "暂无" : "$" + fmtFlow(hovered.flow7dSum)}</span></span>
             </div>
           </div>
         ) : (
@@ -1697,12 +1701,12 @@ function ETFFlowChart() {
             const cx = padL + hoverIdx * gap + gap / 2;
             const d = chartData[hoverIdx];
             const priceY = d.price != null && prices.length > 0 ? padT + chartH - ((d.price - pMin) / (pMax - pMin || 1)) * chartH : null;
-            const f7Y = flowY(d.flow7dSum!);
+            const f7Y = d.flow7dSum == null ? null : flowY(d.flow7dSum);
             return (
               <>
                 <line x1={cx} y1={padT} x2={cx} y2={padT + chartH} stroke={COLORS.accent} strokeWidth={0.8} strokeDasharray="3,3" opacity={0.5} />
                 {priceY != null && <circle cx={cx} cy={priceY} r={3} fill={COLORS.muted} stroke={COLORS.card} strokeWidth={1.5} />}
-                <circle cx={cx} cy={f7Y} r={3} fill={COLORS.accent} stroke={COLORS.card} strokeWidth={1.5} />
+                {f7Y != null && <circle cx={cx} cy={f7Y} r={3} fill={COLORS.accent} stroke={COLORS.card} strokeWidth={1.5} />}
               </>
             );
           })()}
@@ -2468,13 +2472,13 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
       : ahr999 < 1.2 ? "定投区——适合分批积累"
       : ahr999 < 5 ? "谨慎区——估值已不便宜"
       : "泡沫区——警惕周期顶部")
-    : "等待 CoinGlass 数据";
+    : "暂无最新数据";
   const ahr999Badge = has(ahr999)
     ? (ahr999 < 0.45 ? "🟢🟢 抄底"
       : ahr999 < 1.2 ? "🟢 定投"
       : ahr999 < 5 ? "🟡 谨慎"
       : "🔴 泡沫")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const ahr999Color = has(ahr999)
     ? (ahr999 < 1.2 ? COLORS.green : ahr999 < 5 ? COLORS.yellow : COLORS.red)
     : COLORS.muted;
@@ -2513,10 +2517,10 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const sthSoprVal = has(sthSopr) ? sthSopr.toFixed(3) : "数据暂不可用";
   const sthSoprSignal = has(sthSopr)
     ? (sthSopr < 0.90 ? "极度恐慌抛售" : sthSopr < 0.95 ? "短期持有者亏损卖出" : sthSopr < 1.00 ? "接近盈亏平衡" : sthSopr < 1.05 ? "正常获利" : "短期过热")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const sthSoprBadge = has(sthSopr)
     ? (sthSopr < 0.90 ? "🟢🟢 强底" : sthSopr < 0.95 ? "🟢 抄底" : sthSopr < 1.00 ? "🟡 关注" : sthSopr < 1.05 ? "⚪ 中性" : "🔴 谨慎")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const sthSoprColor = has(sthSopr)
     ? (sthSopr < 0.95 ? COLORS.green : sthSopr < 1.00 ? COLORS.yellow : sthSopr >= 1.05 ? COLORS.red : COLORS.muted)
     : COLORS.muted;
@@ -2526,10 +2530,10 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const lthSoprVal = has(lthSopr) ? lthSopr.toFixed(3) : "数据暂不可用";
   const lthSoprSignal = has(lthSopr)
     ? (lthSopr < 0.95 ? "长期持有者投降——历史级底部！" : lthSopr < 1.00 ? "长期持有者承压——底部区域" : lthSopr < 2.00 ? "正常分配" : lthSopr < 3.00 ? "大规模获利了结——接近顶部" : "极端获利了结——强烈见顶")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const lthSoprBadge = has(lthSopr)
     ? (lthSopr < 0.95 ? "🟢🟢 历史底" : lthSopr < 1.00 ? "🟢 底部" : lthSopr < 2.00 ? "⚪ 中性" : lthSopr < 3.00 ? "🟡 见顶" : "🔴 顶部")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const lthSoprColor = has(lthSopr)
     ? (lthSopr < 1.00 ? COLORS.green : lthSopr < 2.00 ? COLORS.muted : lthSopr < 3.00 ? COLORS.yellow : COLORS.red)
     : COLORS.muted;
@@ -2539,10 +2543,10 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const lthVal = has(lth) ? `${lth.toFixed(1)}%` : "数据暂不可用";
   const lthSignal = has(lth)
     ? (lth > 70 ? "LTH持仓高——信心强" : "LTH持仓正常")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const lthBadge = has(lth)
     ? (lth > 70 ? "✅ 触发" : "🟡 关注")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const lthColor = has(lth)
     ? (lth > 70 ? COLORS.green : COLORS.yellow)
     : COLORS.muted;
@@ -2556,10 +2560,10 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const wma200Val = has(wma200) ? `${wma200.toFixed(2)}x` : "数据暂不可用";
   const wma200Signal = has(wma200)
     ? (wma200 < 1.0 ? "低于200周均线——历史级底部！" : wma200 < 1.2 ? "接近200周均线支撑" : wma200 < 2.0 ? "正常上涨趋势" : wma200 < 3.5 ? "显著偏离均线——过热" : "极端偏离——周期顶部")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const wma200Badge = has(wma200)
     ? (wma200 < 1.0 ? "🟢🟢 历史底" : wma200 < 1.2 ? "🟢 抄底" : wma200 < 2.0 ? "⚪ 正常" : wma200 < 3.5 ? "🟡 过热" : "🔴 顶部")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const wma200Color = has(wma200)
     ? (wma200 < 1.2 ? COLORS.green : wma200 < 2.0 ? COLORS.muted : wma200 < 3.5 ? COLORS.yellow : COLORS.red)
     : COLORS.muted;
@@ -2569,10 +2573,10 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const nuplDisplay = has(nuplVal) ? nuplVal.toFixed(3) : "数据暂不可用";
   const nuplSignal = has(nuplVal)
     ? (nuplVal < 0 ? "全网亏损——投降/底部区域" : nuplVal < 0.25 ? "希望/恐惧——早期复苏" : nuplVal < 0.5 ? "乐观——牛市中段" : nuplVal < 0.75 ? "贪婪——注意风险" : "极度贪婪——周期顶部信号")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const nuplBadge = has(nuplVal)
     ? (nuplVal < 0 ? "🟢🟢 底部" : nuplVal < 0.25 ? "🟢 关注" : nuplVal < 0.5 ? "⚪ 中性" : nuplVal < 0.75 ? "🟡 贪婪" : "🔴 顶部")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const nuplColor = has(nuplVal)
     ? (nuplVal < 0 ? COLORS.green : nuplVal < 0.25 ? COLORS.green : nuplVal < 0.5 ? COLORS.muted : nuplVal < 0.75 ? COLORS.yellow : COLORS.red)
     : COLORS.muted;
@@ -2582,10 +2586,10 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const lthMvrvDisplay = has(lthMvrv) ? lthMvrv.toFixed(2) : "数据暂不可用";
   const lthMvrvSignal = has(lthMvrv)
     ? (lthMvrv < 1.0 ? "LTH整体浮亏——历史级底部！" : lthMvrv < 1.5 ? "LTH微利——底部区域" : lthMvrv < 3.5 ? "LTH正常盈利" : lthMvrv < 5.0 ? "LTH大幅盈利——接近顶部" : "LTH极端盈利——强烈见顶")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const lthMvrvBadge = has(lthMvrv)
     ? (lthMvrv < 1.0 ? "🟢🟢 历史底" : lthMvrv < 1.5 ? "🟢 底部" : lthMvrv < 3.5 ? "⚪ 中性" : lthMvrv < 5.0 ? "🟡 见顶" : "🔴 顶部")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const lthMvrvColor = has(lthMvrv)
     ? (lthMvrv < 1.5 ? COLORS.green : lthMvrv < 3.5 ? COLORS.muted : lthMvrv < 5.0 ? COLORS.yellow : COLORS.red)
     : COLORS.muted;
@@ -2596,10 +2600,10 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const ma365Display = has(ma365) ? `${ma365.toFixed(2)}x` : "数据暂不可用";
   const ma365Signal = has(ma365)
     ? (ma365 < 1.0 ? "低于365日均线——偏空/底部区域" : ma365 < 1.1 ? "接近365日均线支撑" : ma365 < 1.5 ? "正常上涨趋势" : "大幅偏离均线——过热")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const ma365Badge = has(ma365)
     ? (ma365 < 1.0 ? "🟢 抄底" : ma365 < 1.1 ? "🟢 关注" : ma365 < 1.5 ? "⚪ 正常" : "🟡 过热")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const ma365Color = has(ma365)
     ? (ma365 < 1.1 ? COLORS.green : ma365 < 1.5 ? COLORS.muted : COLORS.yellow)
     : COLORS.muted;
@@ -2631,12 +2635,12 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
       : etfFlow > 100e6 ? "净流入——偏多"
       : etfFlow > -100e6 ? "流入流出平衡"
       : "净流出——偏空")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const etfFlowBadge = has(etfFlow)
     ? (consecutiveOutflow >= 5 ? "🟢🟢 强卖出"
       : consecutiveInflow >= 3 ? "🔴 强买入"
       : etfFlow > 500e6 ? "🔴 过热" : etfFlow > 100e6 ? "🟡 偏热" : etfFlow > -100e6 ? "⚪ 中性" : etfFlow > -500e6 ? "🟢 偏冷" : "🟢🟢 恐慌")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const etfFlowColor = has(etfFlow)
     ? (consecutiveOutflow >= 5 ? COLORS.green
       : consecutiveInflow >= 3 ? COLORS.red
@@ -2649,10 +2653,10 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const fundingRateVal = has(fundingRate) ? `${fundingRate}%` : "数据暂不可用";
   const fundingRateSignal = has(fundingRate)
     ? (fundingRate > 0.1 ? "资金费率极高——多头拥挤" : fundingRate > 0.03 ? "偏多" : fundingRate > -0.03 ? "中性" : fundingRate > -0.1 ? "偏空" : "资金费率极低——空头拥挤")
-    : "等待CoinGlass数据";
+    : "暂无最新数据";
   const fundingRateBadge = has(fundingRate)
     ? (fundingRate > 0.1 ? "🔴 过热" : fundingRate > 0.03 ? "🟡 偏热" : fundingRate > -0.03 ? "⚪ 中性" : fundingRate > -0.1 ? "🟢 偏冷" : "🟢🟢 恐慌")
-    : "⚪ 待接入";
+    : "⚪ 待数据";
   const fundingRateColor = has(fundingRate)
     ? (fundingRate > 0.1 ? COLORS.red : fundingRate > 0.03 ? COLORS.yellow : fundingRate < -0.1 ? COLORS.green : fundingRate < -0.03 ? COLORS.green : COLORS.muted)
     : COLORS.muted;
@@ -2665,14 +2669,14 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const longShortVal = has(longShort) ? longShort.toFixed(2) : "数据暂不可用";
   const longShortBadge = !has(longShort) ? "待数据" : longShort > 1 ? "账户偏多" : longShort < 1 ? "账户偏空" : "账户均衡";
   const longPercent = lastDay?.longPercent ?? (has(longShort) ? 100 * longShort / (1 + longShort) : null);
-  const longShortSignal = has(longPercent) ? `净多账户占比 ${longPercent.toFixed(1)}%` : "等待 CoinGlass 数据";
+  const longShortSignal = has(longPercent) ? `净多账户占比 ${longPercent.toFixed(1)}%` : "暂无最新数据";
 
   // 指标解释 tooltips
   const INDICATOR_TOOLTIPS: Record<string, string> = {
-    "AHR999": "BTC定投估值指标：AHR999=(收盘价/200日均价)×(收盘价/币龄拟合价格)。<0.45为历史抄底区，0.45–1.2为定投区，1.2–5需谨慎，≥5为泡沫区。数据取自CoinGlass AHR999接口的最新记录。",
+    "AHR999": "BTC定投估值指标：AHR999=(收盘价/200日均价)×(收盘价/币龄拟合价格)。<0.45为历史抄底区，0.45–1.2为定投区，1.2–5需谨慎，≥5为泡沫区。基于 OKX UTC 日线的 200 日几何均价及币龄拟合价格计算。",
     "ETF 净流入": "BTC现货ETF每日净流入/流出（美元），反映机构资金动向。大量流入=看涨情绪浓厚，大量流出=机构撤退。",
     "Funding Rate": "永续合约资金费率（Binance 8h）：>0多头付费给空头，<0空头付费给多头。极端正值=多头拥挤（警惕回调），负值=空头拥挤（反弹机会）。",
-    [accountRatioLabel]: "来源：CoinGlass，币安 BTCUSDT 合约。比值 = 净多账户数 / 净空账户数，不按仓位金额加权。昨日和近 7 天按最新样本的 UTC 日期对齐，不代表买卖资金流或价格反转。",
+    [accountRatioLabel]: "来源：币安 BTCUSDT 合约。比值 = 净多账户数 / 净空账户数，不按仓位金额加权。昨日和近 7 天按最新样本的 UTC 日期对齐，不代表买卖资金流或价格反转。",
     "周线RSI": "相对强弱指数(RSI)：衡量BTC周线级别超买/超卖程度。<30为超跌区域（历史底部信号），>70为超买。",
     "成交量变化": "24小时成交量与30日平均成交量的偏离度。成交量极度萎缩（<-50%）通常意味着卖盘枯竭，是底部特征。",
     "STH-SOPR": "短期持有者已实现利润率(Short-Term Holder SOPR)：短期持有者（<155天）花费的币的盈亏比。<1表示短期持有者在亏损卖出。",
@@ -2708,14 +2712,34 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   ];
 
   const btcIndicators = [...dailyIndicators, ...weeklyIndicators];
+  const staleKeys: Record<string, string> = {
+    AHR999: "ahr999", "ETF 净流入": "etfFlowUsd", "Funding Rate": "fundingRate", [accountRatioLabel]: "longShortRatio",
+    "LTH-MVRV": "lthMvrv", NUPL: "nupl", "LTH-SOPR": "lthSopr", "STH-SOPR": "sthSopr",
+    "LTH持有者": "lthSupplyPercent", "365日均线": "ma365Ratio", "200周均线": "wma200Multiplier",
+    "周线RSI": "weeklyRsi", "成交量变化": "volumeChangePercent",
+  };
+  for (const row of btcIndicators) {
+    if (row.name === "恐惧贪婪指数" && data?.sentiment?.cryptoFearGreedLabel === "暂无数据") {
+      row.val = "暂无数据";
+      row.badge = "待数据";
+      row.signal = "暂无最新数据";
+    }
+    const time = metrics?.stale?.[staleKeys[row.name]];
+    if (time) {
+      row.signal = "上次更新 " + new Date(time).toLocaleString("zh-CN");
+      row.badge = "缓存";
+      row.color = COLORS.muted;
+    }
+  }
 
   const triggeredCount = btcIndicators.filter(i => i.badge.includes("触发") || i.badge.includes("强底") || i.badge.includes("历史底") || i.badge.includes("抄底") || i.badge.includes("定投") || i.badge.includes("底部") || i.badge.includes("恐慌")).length;
   const topCount = btcIndicators.filter(i => i.badge.includes("谨慎") || i.badge.includes("见顶") || i.badge.includes("顶部") || i.badge.includes("过热") || i.badge.includes("泡沫")).length;
 
   // --- 综合抄底/逃顶评级（加权评分系统）---
-  const rating: MarketRating | null = metrics
-    ? calculateMarketRating(metrics, fearGreed)
+  const resultRating: MarketRating | null = metrics
+    ? calculateMarketRating(metrics, data?.sentiment?.cryptoFearGreedLabel === "暂无数据" ? null : data?.sentiment?.cryptoFearGreed ?? null)
     : null;
+  const rating = resultRating?.totalScore != null ? resultRating : null;
   // 原始分数：0=极度恐慌(抄底), 100=极度贪婪(逃顶)
   const totalScore = rating?.totalScore ?? 0;
   const scoreLabel = rating?.level ?? "数据不足";
@@ -2743,8 +2767,13 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
           )}
         </div>
 
+        {resultRating && resultRating.coverage < 100 && (
+          <div style={{ fontSize: 12, color: COLORS.muted }}>
+            有效权重 {resultRating.coverage}% · {rating ? "缺失和过期指标不计分，组内按有效权重折算" : "数据不足，暂停评分"}
+          </div>
+        )}
         {/* 每日关注 */}
-        <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.accent, margin: "12px 0 4px 0" }}>每日关注（BTC估值 / 机构资金流 / 衍生品 / 情绪）{rating && <span style={{ fontWeight: 400, color: COLORS.muted }}> 得分 {rating.dailyScore.toFixed(1)}</span>}</div>
+        <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.accent, margin: "12px 0 4px 0" }}>每日关注（BTC估值 / 机构资金流 / 衍生品 / 情绪）{rating && <span style={{ fontWeight: 400, color: COLORS.muted }}> 得分 {rating.dailyScore?.toFixed(1)}</span>}</div>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, tableLayout: "fixed" }}>
           <colgroup>
             <col style={{ width: "22%" }} />
@@ -2770,6 +2799,7 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
                 </td>
                 <td style={{ padding: "6px 4px", color: COLORS.muted }}>
                   {r.val}
+                  {r.name === "ETF 净流入" && metrics?.etfFlowDate && <div style={{ fontSize: 10 }}>{metrics.etfFlowDate} · <a href="https://sosovalue.com/developer">SoSoValue</a></div>}
                   {r.name === accountRatioLabel && lastDay && <div style={{ fontSize: 10 }}>
                     <time dateTime={lastDay.date}>{lastDay.date.slice(5)} UTC</time>
                     <div>昨日比值 {previousRatio?.toFixed(2) ?? "暂无"}</div>
@@ -2788,7 +2818,7 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
         </table>
 
         {/* 每周关注 */}
-        <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.purple, margin: "16px 0 4px 0" }}>每周关注（链上基本面 / 技术动能）{rating && <span style={{ fontWeight: 400, color: COLORS.muted }}> 得分 {rating.weeklyScore.toFixed(1)}</span>}</div>
+        <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.purple, margin: "16px 0 4px 0" }}>每周关注（链上基本面 / 技术动能）{rating && <span style={{ fontWeight: 400, color: COLORS.muted }}> 得分 {rating.weeklyScore?.toFixed(1)}</span>}</div>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, tableLayout: "fixed" }}>
           <colgroup>
             <col style={{ width: "22%" }} />
@@ -2934,12 +2964,12 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
           </div>
           <div style={{ fontSize: 22, fontWeight: 800, color: scoreColor }}>{rating ? `${totalScore} / 100` : "N/A"}</div>
           <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 4 }}>
-            加权综合评分（0=抄底, 100=逃顶）
+            加权综合评分（0=抄底, 100=逃顶） · 有效权重 {resultRating?.coverage ?? 0}%
           </div>
           {rating && (
             <div style={{ display: "flex", justifyContent: "center", gap: 16, marginTop: 8, fontSize: 11 }}>
-              <span style={{ color: COLORS.accent }}>每日: {rating.dailyScore.toFixed(1)} / 32</span>
-              <span style={{ color: COLORS.purple }}>每周: {rating.weeklyScore.toFixed(1)} / 68</span>
+              <span style={{ color: COLORS.accent }}>每日: {rating.dailyScore?.toFixed(1)} / 32</span>
+              <span style={{ color: COLORS.purple }}>每周: {rating.weeklyScore?.toFixed(1)} / 68</span>
             </div>
           )}
           <div style={{ fontSize: 12, color: COLORS.muted, marginTop: 4 }}>

@@ -10,6 +10,7 @@ import { fetchNews } from "@/lib/fetch-news";
 import { fetchGeopoliticalNews } from "@/lib/fetch-geopolitical-news";
 import { pushTelegramBriefing } from "@/lib/telegram";
 import { MarketDataResponse } from "@/lib/types";
+import { freshMetrics } from "@/lib/fresh-metrics";
 import { ensureTable, migrateAddColumns, upsertDailyMetrics } from "@/lib/db";
 import { getTodayBeijing } from "@/lib/date-utils";
 
@@ -42,6 +43,7 @@ export async function GET(request: NextRequest) {
 
     const res = await fetch(`${baseUrl}/api/market-data`);
     const data: MarketDataResponse = await res.json();
+    data.btcMetrics = freshMetrics(data.btcMetrics);
 
     console.log(`[Cron] 市场数据获取成功: ${data.timestamp}`);
 

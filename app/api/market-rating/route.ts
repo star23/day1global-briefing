@@ -34,7 +34,7 @@ export async function GET() {
     const [sentiment, btcMetrics] = await Promise.all([
       fetchFearGreedIndex().catch(() => ({
         cryptoFearGreed: 50,
-        cryptoFearGreedLabel: "Neutral",
+        cryptoFearGreedLabel: "暂无数据",
         cryptoFearGreedPrev: null,
         cryptoFearGreedChange: null,
         cnnFearGreed: null,
@@ -67,7 +67,7 @@ export async function GET() {
 
     const rating = calculateMarketRating(
       btcMetrics as BTCMetrics,
-      sentiment.cryptoFearGreed ?? null
+      sentiment.cryptoFearGreedLabel === "暂无数据" ? null : sentiment.cryptoFearGreed ?? null
     );
 
     // 更新缓存

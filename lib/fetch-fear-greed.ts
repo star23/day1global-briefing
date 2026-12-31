@@ -96,7 +96,7 @@ async function fetchFromCoinGlass(): Promise<{ today: number; yesterday: number 
 export async function fetchFearGreedIndex(): Promise<SentimentData> {
   const defaultData: SentimentData = {
     cryptoFearGreed: 50,
-    cryptoFearGreedLabel: "Neutral",
+    cryptoFearGreedLabel: "暂无数据",
     cryptoFearGreedPrev: null,
     cryptoFearGreedChange: null,
     cnnFearGreed: null,
