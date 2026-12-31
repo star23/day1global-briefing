@@ -161,8 +161,8 @@ export function calculateMarketRating(
     // 每日关注 — BTC 估值 / 机构资金流 / 衍生品
     { name: "ahr999", label: "AHR999", value: btcMetrics.ahr999, weight: 10, group: "daily", category: "BTC估值" },
     { name: "etfFlowUsd", label: "ETF 每日净流入", value: btcMetrics.etfFlowUsd, weight: 9, group: "daily", category: "机构资金流/衍生品" },
-    { name: "fundingRate", label: "Funding Rate", value: btcMetrics.fundingRate, weight: 5, group: "daily", category: "机构资金流/衍生品" },
-    { name: "longShortRatio", label: accountRatioLabel, value: btcMetrics.longShortRatio, weight: 3, group: "daily", category: "机构资金流/衍生品" },
+    { name: "fundingRate", label: btcMetrics.fundingSource ? `Funding Rate (${btcMetrics.fundingSource})` : "Funding Rate", value: btcMetrics.fundingRate, weight: 5, group: "daily", category: "机构资金流/衍生品" },
+    { name: "longShortRatio", label: btcMetrics.longShortSource ? `${accountRatioLabel} (${btcMetrics.longShortSource})` : accountRatioLabel, value: btcMetrics.longShortRatio, weight: 3, group: "daily", category: "机构资金流/衍生品" },
     // 每日关注 — 宏观情绪
     { name: "fearGreed", label: "恐惧贪婪指数", value: fearGreed, weight: 5, group: "daily", category: "宏观情绪" },
 
