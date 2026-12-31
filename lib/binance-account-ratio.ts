@@ -1,4 +1,4 @@
-export const accountRatioLabel = "币安 BTC 合约多空账户比";
+export const accountRatioLabel = "BTC 合约多空账户比";
 
 export interface AccountRatioDay {
   date: string;

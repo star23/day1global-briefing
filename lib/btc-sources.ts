@@ -81,25 +81,61 @@ export function bitview() {
   )), 7 * DAY);
 }
 
+type Exchange = "OKX" | "Binance";
+
+function derivative<T>(name: string, read: (source: Exchange) => Promise<T>) {
+  return cachedSource(name + ":okx-first", HOUR, async () => {
+    try {
+      return await read("OKX");
+    } catch (error) {
+      console.warn("OKX unavailable, trying Binance", name, error instanceof Error ? error.message : "unknown");
+      return read("Binance");
+    }
+  });
+}
+
+async function okxRows(path: string) {
+  const body = await getJSON("https://www.okx.com/api/v5/" + path);
+  if (body.code !== "0" || !Array.isArray(body.data)) throw new Error("Invalid OKX response");
+  return body.data;
+}
+
 export function funding() {
-  return cachedSource("funding", HOUR, async () => {
-    const [row] = await getJSON("https://fapi.binance.com/fapi/v1/fundingRate?symbol=BTCUSDT&limit=1");
-    const age = Date.now() - Number(row?.fundingTime);
-    if (!row?.fundingRate?.trim() || !Number.isFinite(Number(row.fundingRate)) || !(age >= 0 && age < 12 * HOUR))
-      throw new Error("Invalid funding rate");
-    return { fundingRate: Number((Number(row.fundingRate) * 100).toFixed(6)) };
+  return derivative("funding", async fundingSource => {
+    const rows = fundingSource === "OKX"
+      ? await okxRows("public/funding-rate-history?instId=BTC-USDT-SWAP&limit=3")
+      : await getJSON("https://fapi.binance.com/fapi/v1/fundingRate?symbol=BTCUSDT&limit=1");
+    let latest = 0;
+    let fundingRate: number | null = null;
+    const now = Date.now();
+    for (const row of rows) {
+      const time = Number(row.fundingTime);
+      const raw = fundingSource === "OKX" ? row.realizedRate : row.fundingRate;
+      if (!(time > latest && time <= now && now - time < 12 * HOUR)) continue;
+      if (typeof raw !== "number" && !(typeof raw === "string" && raw.trim())) continue;
+      if (!Number.isFinite(Number(raw))) continue;
+      latest = time;
+      fundingRate = Number((Number(raw) * 100).toFixed(6));
+    }
+    if (fundingRate === null) throw new Error("No recent settled funding rate");
+    return { fundingRate, fundingSource, fundingTime: latest };
   });
 }
 
 export function accounts() {
-  return cachedSource("accounts", HOUR, async () => {
-    const rows = await getJSON("https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=1d&limit=8");
-    const longShortHistory = accountRatioWeek(rows.map((row: Record<string, string>) => ({
-      time: row.timestamp, global_account_long_short_ratio: row.longShortRatio,
-      global_account_long_percent: row.longAccount?.trim() ? Number(row.longAccount) * 100 : null,
-    })));
+  return derivative("accounts", async longShortSource => {
+    const rows = longShortSource === "OKX"
+      ? (await okxRows("rubik/stat/contracts/long-short-account-ratio-contract?instId=BTC-USDT-SWAP&period=1D&limit=8"))
+          .map(([time, ratio]: string[]) => ({ time, global_account_long_short_ratio: ratio }))
+      : (await getJSON("https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=1d&limit=8"))
+          .map((row: Record<string, string>) => ({
+            time: row.timestamp, global_account_long_short_ratio: row.longShortRatio,
+            global_account_long_percent: row.longAccount?.trim() ? Number(row.longAccount) * 100 : null,
+          }));
+    const longShortHistory = accountRatioWeek(rows);
     const latest = longShortHistory.at(-1);
-    if (!latest || Date.now() - Date.parse(latest.date) >= 2 * DAY) throw new Error("Invalid account history");
-    return { longShortRatio: latest.ratio, longShortHistory };
+    if (!latest || Date.now() - Date.parse(latest.date) >= 2 * DAY || longShortHistory.some(d => d.ratio === null))
+      throw new Error("Incomplete account history");
+    return { longShortRatio: latest.ratio, longShortHistory, longShortSource };
   });
 }

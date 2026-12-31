@@ -2675,8 +2675,8 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
   const INDICATOR_TOOLTIPS: Record<string, string> = {
     "AHR999": "BTC定投估值指标：AHR999=(收盘价/200日均价)×(收盘价/币龄拟合价格)。<0.45为历史抄底区，0.45–1.2为定投区，1.2–5需谨慎，≥5为泡沫区。基于 OKX UTC 日线的 200 日几何均价及币龄拟合价格计算。",
     "ETF 净流入": "BTC现货ETF每日净流入/流出（美元），反映机构资金动向。大量流入=看涨情绪浓厚，大量流出=机构撤退。",
-    "Funding Rate": "永续合约资金费率（Binance 8h）：>0多头付费给空头，<0空头付费给多头。极端正值=多头拥挤（警惕回调），负值=空头拥挤（反弹机会）。",
-    [accountRatioLabel]: "来源：币安 BTCUSDT 合约。比值 = 净多账户数 / 净空账户数，不按仓位金额加权。昨日和近 7 天按最新样本的 UTC 日期对齐，不代表买卖资金流或价格反转。",
+    "Funding Rate": "BTC USDT 永续合约最近一次已结算资金费率：>0多头付费给空头，<0空头付费给多头。极端正值=多头拥挤（警惕回调），负值=空头拥挤（反弹机会）。",
+    [accountRatioLabel]: "BTC USDT 永续合约。比值 = 净多账户数 / 净空账户数，不按仓位金额加权。昨日和近 7 天按最新样本的 UTC 日期对齐，不代表买卖资金流或价格反转。",
     "周线RSI": "相对强弱指数(RSI)：衡量BTC周线级别超买/超卖程度。<30为超跌区域（历史底部信号），>70为超买。",
     "成交量变化": "24小时成交量与30日平均成交量的偏离度。成交量极度萎缩（<-50%）通常意味着卖盘枯竭，是底部特征。",
     "STH-SOPR": "短期持有者已实现利润率(Short-Term Holder SOPR)：短期持有者（<155天）花费的币的盈亏比。<1表示短期持有者在亏损卖出。",
@@ -2799,9 +2799,12 @@ function BTCBottomTab({ data, analysis, history }: { data?: MarketDataResponse; 
                 </td>
                 <td style={{ padding: "6px 4px", color: COLORS.muted }}>
                   {r.val}
+                  {r.name === "Funding Rate" && metrics?.fundingSource && <div style={{ fontSize: 10 }}>
+                    {metrics.fundingSource} {metrics.fundingTime && new Date(metrics.fundingTime).toISOString().slice(5, 16).replace("T", " ") + " UTC"}
+                  </div>}
                   {r.name === "ETF 净流入" && metrics?.etfFlowDate && <div style={{ fontSize: 10 }}>{metrics.etfFlowDate} · <a href="https://sosovalue.com/developer">SoSoValue</a></div>}
                   {r.name === accountRatioLabel && lastDay && <div style={{ fontSize: 10 }}>
-                    <time dateTime={lastDay.date}>{lastDay.date.slice(5)} UTC</time>
+                    {metrics?.longShortSource} <time dateTime={lastDay.date}>{lastDay.date.slice(5)} UTC</time>
                     <div>昨日比值 {previousRatio?.toFixed(2) ?? "暂无"}</div>
                   </div>}
                 </td>

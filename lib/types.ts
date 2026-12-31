@@ -54,8 +54,11 @@ export interface BTCMetrics {
   etfFlowDate?: string;
   etfFlowUsd: number | null;          // BTC ETF 每日净流入（美元）
   etfFlowDays: number[];              // ETF 最近 6 日净流入数组（从最新到最旧）
-  fundingRate: number | null;         // BTC 资金费率（Binance 8h）
-  longShortRatio: number | null;      // 币安 BTCUSDT 净多账户数 / 净空账户数
+  fundingSource?: "OKX" | "Binance";
+  fundingTime?: number;
+  longShortSource?: "OKX" | "Binance";
+  fundingRate: number | null;         // 已结算资金费率（百分比）
+  longShortRatio: number | null;      // BTC USDT 永续合约 净多账户数 / 净空账户数
   longShortHistory: AccountRatioDay[];
 }
 
